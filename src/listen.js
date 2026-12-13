@@ -208,13 +208,22 @@ function tick() {
     if (next) { seekTo(next.key, -next.pre); return; }
     if (isFinite(a.duration) && a.currentTime < a.duration - 0.3) { a.currentTime = a.duration - 0.1; return; }
   }
-  if (pos.key !== P.cur) { P.cur = pos.key; setMeta(); changed(); }
-  // 届いたのにまだつないでいない記事がある: 今の記事が終わる直前(記事の切れ目)でつなぐ。文の途中では読み込み直さない
-  if (P.dirty && !a.paused && pos.dur - pos.at < 0.8 * (a.playbackRate || 1) + 0.3) {
-    heard(pos);
-    P.jump = pos.key;
-    rebuild();
-    return;
+  const crossed = pos.key !== P.cur;
+  if (crossed) { P.cur = pos.key; setMeta(); changed(); }
+  // 届いたのにまだつないでいない記事がある: 今の記事を最後まで流し終えてから(記事の切れ目を越えた所で)つなぐ。
+  // 以前は「終わる約1秒前」でつなぎ直して次の記事の頭へ飛んでいたため、話の最後の一言が切れていた(倍速だとなおさら)
+  if (P.dirty && !a.paused) {
+    const i = P.segs.findIndex((s) => s.key === pos.key);
+    const pass = pos.at - pos.dur; // 記事の声を流し終えて、切りかえの一言・締めの一言に入っている
+    let to = null;
+    if (pass >= 0 && P.segs[i + 1]) to = { key: P.segs[i + 1].key, at: pass - (P.segs[i + 1].pre || 0) };
+    else if (crossed && pos.at < 2) to = { key: pos.key, at: Math.max(-(P.segs[i].pre || 0), pos.at - 0.3) };
+    if (to) {
+      if (i > 0 && crossed) heard(P.segs[i - 1]);
+      P.jump = to;
+      rebuild();
+      return;
+    }
   }
   remember(false);
   beat(false);
@@ -405,12 +414,9 @@ function rebuild() {
     // 押した記事の声ができるのを待っていた
     if (segs.some((s) => s.key === P.pending.key)) { P.pending.wait = false; a.src = P.url; }
   } else if (loaded) {
-    let to = pos;
-    // 記事の切れ目でつなぎ直した: 次の記事の頭から(種類が変わるなら切りかえの一言から)
-    if (pos && jump === pos.key) {
-      const nx = segs[segs.findIndex((s) => s.key === pos.key) + 1];
-      if (nx) to = { key: nx.key, at: -nx.pre };
-    }
+    // 記事の切れ目でつなぎ直した: 切れ目を越えた今の位置から、そのまま続ける(切りかえの一言の途中ならその続きから)
+    let to = jump && segs.some((s) => s.key === jump.key) ? jump : pos;
+    if (to === jump) { const s = segs.find((x) => x.key === jump.key); to = { key: jump.key, at: Math.max(-(s.pre || 0), jump.at) }; }
     P.pending = to ? { key: to.key, at: to.at, play: playing } : null;
     a.src = P.url;
   }
