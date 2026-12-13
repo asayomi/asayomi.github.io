@@ -1,10 +1,10 @@
 // 接続先と決めごと。ここにあるキーは公開用(読むだけ＋決まった関数だけ呼べる)。
-export const VERSION = '2.1.1';
+export const VERSION = '2.2.0';
 export const SB_URL = 'https://gzayrjlhruhvklsidraw.supabase.co';
 export const SB_KEY = 'sb_publishable_-sNQxpwsU7JxhPF9S2vn5A_-CCTqQZL';
 
 // 思考メモへ送るリンクに使う(どの端末・どのURLで開いていても同じ行き先にする)
-export const APP_URL = 'https://neitianguang209-oss.github.io/asayomi/';
+export const APP_URL = 'https://asayomi.github.io/';
 // 思考メモの「知識」タグ
 export const MEMO_TAG = 'b4db2c80-e9d3-46b5-9d4d-62b58c051e4b';
 // 思考メモへ書くときに選べるタグ(思考メモのタグのID。消されていたら思考メモ側で付かないだけ)
