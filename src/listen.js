@@ -216,7 +216,9 @@ function tick() {
     const i = P.segs.findIndex((s) => s.key === pos.key);
     const pass = pos.at - pos.dur; // 記事の声を流し終えて、切りかえの一言・締めの一言に入っている
     let to = null;
-    if (pass >= 0 && P.segs[i + 1]) to = { key: P.segs[i + 1].key, at: pass - (P.segs[i + 1].pre || 0) };
+    // 画面を消している間に読み込み直すと、iPhone ではそこで音が止まることがある。次の記事がもうつながっていれば、そのまま流す
+    if (document.visibilityState === 'hidden' && P.segs[i + 1]) { /* 画面を開いたあとの切れ目でつなぐ */ }
+    else if (pass >= 0 && P.segs[i + 1]) to = { key: P.segs[i + 1].key, at: pass - (P.segs[i + 1].pre || 0) };
     else if (crossed && pos.at < 2) to = { key: pos.key, at: Math.max(-(P.segs[i].pre || 0), pos.at - 0.3) };
     if (to) {
       if (i > 0 && crossed) heard(P.segs[i - 1]);
@@ -331,9 +333,15 @@ const fmtAt = (s) => Math.floor(s / 60) + ':' + String(Math.round(s) % 60).padSt
 // 切りかえの一言(「続いては、学問のお話です」など)は種類が変わる所の前に、締めの一言(closing)は今日の分の終わりに入れる。サーバーに無ければ入れない
 const BRIDGE = new Map(); // kind | 'closing' → { buf, dur }
 let bridgesAsked = 0;
-async function loadBridges() {
-  if (Date.now() - bridgesAsked < 10 * 60e3 || BRIDGE.size === ORDER.length + 1) return;
+let bridgeJob = null;
+let bridgeDone = false; // 一言の確かめが一度終わったか(聞きはじめは、これも待ってからつなぐ)
+function loadBridges() {
+  if (bridgeJob && (Date.now() - bridgesAsked < 10 * 60e3 || BRIDGE.size === ORDER.length + 1)) return bridgeJob;
   bridgesAsked = Date.now();
+  bridgeJob = fetchBridges().catch(() => {}).then(() => { bridgeDone = true; });
+  return bridgeJob;
+}
+async function fetchBridges() {
   const r = await call('bridges', {}, 15000);
   for (const [k, x] of Object.entries(r.items || {})) {
     if (BRIDGE.has(k) || !x || !x.url) continue;
@@ -343,7 +351,7 @@ async function loadBridges() {
 // 聞いている最中は、届いた分をすぐにはつながない(つなぐたびに読み込み直すので)。
 // 再生していない・待っている・今の分が残り少ない、のどれかのときだけつなぐ。あとは tick が残り90秒でつなぐ
 // 再生中につなぎ直すと読み込み直しで音が切れる(最初の再生で途切れていた原因)。そこで:
-//  - 押した直後(声を待っている間)は、少しだけ待って先の数本がそろってから1回でつなぐ(gather)
+//  - 押した直後は、サーバーにある声をぜんぶ読み込んでから1回でつなぐ(gather)。聞き始めたあとの読み込み直しを無くすため
 //  - 読み込み直しの途中は重ねてつながない(何度も頭から読み込み直して音が飛ぶ)
 //  - 聞いている最中は、記事の切れ目(今の記事が終わる直前)まで待ってからつなぐ(tick)
 function soft() {
@@ -354,13 +362,15 @@ function soft() {
   if (!loaded || a.paused || P.waitAfter) { rebuild(); return; }
   P.dirty = true;
 }
+// サーバーに置いてある声が、この端末にぜんぶ届いているか
+const full = () => P.known === P.sig && P.list.every((e) => !P.avail.has(e.key) || P.parts.has(e.key));
+const GATHER_MAX = 25000; // 電波が弱いときは、ここまで待ったら届いた分だけで流し始める
 function gather() {
   const k = P.pending.key;
-  if (!P.parts.has(k)) return;
-  const i = Math.max(0, P.list.findIndex((e) => e.key === k));
-  const ahead = P.list.slice(i, i + 4).filter((e) => P.avail.has(e.key) || e.key === k);
-  if (ahead.every((e) => P.parts.has(e.key)) || !P.prep) { clearTimeout(P.gt); P.gt = 0; rebuild(); return; }
-  if (!P.gt) P.gt = setTimeout(() => { P.gt = 0; if (P.pending && P.pending.wait) rebuild(); }, 2500);
+  const ready = (full() && bridgeDone) || !P.prep || Date.now() - P.pending.since > GATHER_MAX;
+  if (P.parts.has(k) && ready) { clearTimeout(P.gt); P.gt = 0; rebuild(); return; }
+  paint();
+  if (!P.gt && P.prep) P.gt = setTimeout(() => { P.gt = 0; if (P.pending && P.pending.wait) gather(); }, 500);
 }
 function rebuild() {
   P.dirty = false;
@@ -502,7 +512,7 @@ async function sweepCache() {
     const cache = await caches.open(AUDIO_CACHE);
     const keep = new Date(Date.now() + 9 * 3600e3 - 8 * 864e5).toISOString().slice(0, 10);
     for (const req of await cache.keys()) {
-      const m = /\/(?:news|trivia)\/(\d{4}-\d{2}-\d{2})\//.exec(req.url);
+      const m = /\/(?:news|trivia|manner|study)\/(\d{4}-\d{2}-\d{2})\//.exec(req.url);
       if (m && m[1] < keep) await cache.delete(req);
     }
   } catch (e) { /* 片づけられなくても困らない */ }
@@ -574,6 +584,7 @@ async function runPrepare(sig) {
       P.ready = !!st.ready;
       for (const x of st.items || []) { byKey.set(keyOf(g.kind, g.date, x.n), x); if (x.url) { P.avail.add(keyOf(g.kind, g.date, x.n)); P.durs.set(keyOf(g.kind, g.date, x.n), x.dur); } }
     }
+    P.known = sig;
     changed();
     // 置いてある声を取ってくる。聞くボタンを押す前(一覧を見ているだけ)は、それぞれの1本目だけ先に取っておく(通信を使いすぎない)
     const firsts = new Set(P.groups.map((g) => (P.list.find((e) => e.kind === g.kind && e.date === g.date) || {}).key));
@@ -702,17 +713,19 @@ export function play(list, key, at) {
   P.waitAfter = null; P.ended = false; P.last = null;
   showBar();
   setMeta();
-  if (P.segs.some((s) => s.key === key) && P.url) {
+  // 先に声の取り寄せを始めて、サーバーにある分がそろっているかを見てから流し方を決める
+  const job = prepare(list, true);
+  if (P.segs.some((s) => s.key === key) && P.url && (full() || !P.prep)) {
     if (a.src === P.url && !P.pending) { seekTo(key, at); a.play().catch(() => {}); }
     else { P.pending = { key, at, play: true }; a.src = P.url; a.play().catch(() => {}); }
   } else {
-    // まだ声ができていない: 無音を流して許可だけ取り、できたら流す
-    P.pending = { key, at, play: true, wait: true };
+    // まだ声がそろっていない: 無音を流して許可だけ取り、そろったら流す
+    P.pending = { key, at, play: true, wait: true, since: Date.now() };
     a.src = silentUrl();
     a.play().catch(() => {});
   }
-  prepare(list, true).then(() => { if (P.ready === false) openSetup(() => prepare(P.list, true)); });
-  if (list.every((e) => P.parts.has(e.key))) soft(); // 声がぜんぶ手元にある: すぐつなぐ
+  job.then(() => { if (P.ready === false) openSetup(() => prepare(P.list, true)); });
+  if (P.pending && P.pending.wait) soft(); // もう手元にそろっていれば、すぐつなぐ
   changed();
 }
 export function toggle() {
@@ -798,7 +811,11 @@ function paint() {
 function paintTime(pos) {
   if (!P.bar) return;
   let sub = '';
-  if (P.pending && P.pending.wait) sub = P.error || P.progress || '声を用意しています…';
+  if (P.pending && P.pending.wait) {
+    const have = P.list.filter((e) => P.avail.has(e.key));
+    const got = have.filter((e) => P.parts.has(e.key)).length;
+    sub = P.error || (got < have.length ? '声を読み込んでいます ' + got + '/' + have.length + '本' : P.progress || '声を用意しています…');
+  }
   else if (P.ended) sub = P.segs.length < P.list.length ? '用意できた' + P.segs.length + '本を聞き終えました' + (P.error ? '(' + P.error + ')' : '') : P.closeKey && allTodayHeard() ? '今日の分はぜんぶ聞きました。' + CLOSING_TEXT : 'ぜんぶ聞きました(' + P.list.length + '本)。▶でもう一度';
   else if (pos) sub = fmt(Math.min(pos.at, pos.dur)) + ' / ' + fmt(pos.dur) + (P.progress ? '　' + P.progress : P.error ? '　' + P.error : '');
   else sub = P.error || P.progress;
